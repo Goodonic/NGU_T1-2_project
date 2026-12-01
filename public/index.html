@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Просмотр договора</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="page-header">
+    <nav class="container nav" aria-label="Основная навигация">
+      <a href="/" aria-current="page">Главная</a>
+      <a href="/registry">Реестр</a>
+    </nav>
+  </header>
+  <main class="container workspace">
+    <div class="workspace-heading">
+      <h1>Просмотр договора</h1>
+    </div>
+    <section class="panel upload" aria-label="Загрузка договора">
+      <form id="upload-form" class="upload-form">
+        <label class="file-picker">
+          <span class="visually-hidden">Выберите договор</span>
+          <input id="document" type="file" accept=".pdf,.docx" aria-describedby="upload-hint" required>
+        </label>
+        <button type="submit">Загрузить договор</button>
+      </form>
+      <p id="upload-hint">PDF или DOCX с текстовым слоем, до 10 МБ</p>
+      <p id="upload-status" class="status" role="status"></p>
+    </section>
+
+    <section class="panel viewer" aria-label="Просмотр документа">
+      <div class="viewer-bar">
+        <h2 id="document-name">Документ</h2>
+        <a id="download" hidden>Скачать оригинал</a>
+      </div>
+      <div class="viewer-grid">
+        <aside class="pages-panel" aria-labelledby="pages-title">
+          <h2 id="pages-title">Страницы</h2>
+          <div id="page-nav" class="page-nav"></div>
+        </aside>
+        <div id="viewport" class="viewport" role="region" tabindex="0" aria-label="Страницы документа">
+          <div id="document-empty" class="document-empty">
+            <p>Загрузите договор или откройте его из реестра.</p>
+          </div>
+          <div id="document-pages" class="document-pages" hidden></div>
+        </div>
+        <aside class="fields-panel" aria-labelledby="fields-title">
+          <h2 id="fields-title">Поля договора</h2>
+          <dl id="fields" class="fields"></dl>
+        </aside>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

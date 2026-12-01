@@ -1,0 +1,3 @@
+natasha==1.6.0
+# pymorphy2 uses pkg_resources, which Setuptools removed in 82.
+setuptools<82

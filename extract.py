@@ -1,0 +1,331 @@
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date
+from pathlib import Path
+
+from natasha import ORG, PER, DatesExtractor, Doc, MorphVocab, NewsEmbedding, NewsNERTagger, Segmenter
+
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+XHTML = "{http://www.w3.org/1999/xhtml}"
+TEXT_LIMIT = 512 * 1024 * 1024
+
+NUMBER = r"([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9./_–-]{0,63})"
+NUMBER_PATTERNS = (
+    re.compile(rf"^\s*(?:номер\s+договора|№\s*договора)\s*[:№]?\s*{NUMBER}", re.I | re.M),
+    re.compile(rf"\bдоговор(?:а)?\b[^\n№]{{0,80}}?(?:\n[ \t]*)?(?:№|N[oо°]?(?=\s*[0-9]))\s*{NUMBER}", re.I),
+)
+DATE_LABEL = re.compile(r"\bдата\s+(?:заключения(?:\s+договора)?|договора)\s*[:–—-]?\s*", re.I)
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+PREAMBLE_END = re.compile(r"заключили\s+настоящий\s+договор", re.I)
+ROLE = (
+    r"заказчик|исполнитель|покупатель|продавец|поставщик|подрядчик|"
+    r"генподрядчик|арендодатель|арендатор|заимодавец|займодавец|за[её]мщик|"
+    r"принципал|агент|лицензиар|лицензиат|доверитель|поверенный|клиент|"
+    r"работодатель|работник|страхователь|страховщик|сторона[ -]*[12]"
+)
+PARTY_LABEL = re.compile(
+    rf"^[ \t]*(?:{ROLE})[ \t]*:[ \t]*(?:\n[ \t]*)?(?!(?:{ROLE})[ \t]*:)(\S[^\n]{{0,169}})$",
+    re.I | re.M,PER
+)
+ORG_PREFIX = (
+    r"ООО|ПАО|ОАО|ЗАО|НАО|АО|НКО|АНО|ФГБУ|ГБУ|МБУ|ФГУП|МУП|"
+    r"общество с ограниченной ответственностью|(?:публичное )?акционерное общество"
+)
+PERSON_PREFIX = r"ИП|индивидуальный предприниматель|гражданин(?:ка)?"
+PARTY_NAME = re.compile(
+    rf'\b(?:(?i:{ORG_PREFIX})\s+(?:«[^»]{{1,120}}»|„[^“]{{1,120}}“|"[^"]{{1,120}}")'
+    rf'|(?i:{PERSON_PREFIX})\s+[А-ЯЁ][а-яё-]+\s+'
+    rf'(?:[А-ЯЁ]\.\s*[А-ЯЁ]\.|[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+)?))'
+)
+PARTY_DETAILS = re.compile(r" {2,}|[;,]|\s+(?:в\s+лице|ИНН|КПП|ОГРН|паспорт)\b", re.I)
+
+AMOUNT_LABEL = re.compile(
+    r"(?P<total>\b(?:общая|полная|итоговая)\s+(?:сумма|стоимость|цена)"
+    r"(?:\s+(?:настоящего\s+)?договора|\s+(?:работ|услуг|товаров))?"
+    r"|\b(?:итого|всего)\s+к\s+оплате)"
+    r"|\b(?:сумма|стоимость|цена)\s+(?:по\s+)?(?:настоящему\s+|настоящего\s+)?договор[ау]"
+    r"|\b(?:стоимость|цена)\s+(?:выполнения\s+)?(?:работ|услуг|товаров)"
+    r"|(?m:^[ \t]*(?:итого|сумма)(?=[ \t]*[:=]))",
+    re.IGNORECASE,
+)
+CURRENCY = (
+    r"руб(?:лей|ля|ль)?\.?|₽|RUB|RUR|"
+    r"доллар(?:ов|а)?(?:\s+США)?|USD|\$|евро|EUR|€|"
+    r"тенге|KZT|юан(?:ь|я|ей)|CNY"
+)
+MONEY_NUMBER = r"(?:[0-9]{1,3}(?:[ .][0-9]{3})+|[0-9]+)(?:[,.][0-9]{1,2})?"
+MONEY = re.compile(
+    rf"^\s*(?:(?P<prefix>[₽$€])\s*)?(?P<number>{MONEY_NUMBER})(?![0-9])"
+    rf"(?:\s*\([^()0-9]{{1,160}}\))?\s*(?P<currency>{CURRENCY})?(?!\w)"
+    rf"(?:\s+(?P<kopeks>[0-9]{{1,2}})\s*коп(?:еек|ейк[аи])?\.?)?",
+    re.IGNORECASE,
+)
+AMOUNT_LINK = re.compile(
+    r"^\s*(?:(?:составляет|равна|составит|установлена\s+в\s+размере|"
+    r"устанавливается\s+в\s+размере|определена\s+в\s+размере|в\s+размере)\b\s*)?[:=–—-]?\s*",
+    re.IGNORECASE,
+)
+
+
+class DocumentError(Exception):
+    pass
+
+
+def read_docx(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entry = archive.getinfo("word/document.xml")
+        if entry.file_size > TEXT_LIMIT:
+            raise DocumentError("Текст документа слишком большой.")
+        xml = ET.fromstring(archive.read(entry))
+    paragraphs = []
+    for paragraph in xml.iter(WORD + "p"):
+        parts = []
+        for node in paragraph.iter():
+            if node.tag == WORD + "t":
+                parts.append(node.text or "")
+            elif node.tag == WORD + "tab":
+                parts.append(" ")PER
+            elif node.tag == WORD + "br":
+                parts.append("\f" if node.get(WORD + "type") == "page" else "\n")
+            elif node.tag == WORD + "lastRenderedPageBreak":
+                if not parts or parts[-1] != "\f":
+                    parts.append("\f")
+        paragraphs.append("".join(parts))
+    pages = []
+    for section in "\n".join(paragraphs).split("\f"):
+        lines = section.strip("\n").split("\n")
+        pages.extend({"text": "\n".join(lines[i:i + 40])} for i in range(0, len(lines), 40))
+    return pages, []
+
+
+def read_pdf(data):
+    if b"%PDF-" not in data[:1024]:
+        raise DocumentError("Файл не является PDF.")
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "document.txt"
+        result = subprocess.run(
+            ["pdftotext", "-bbox-layout", "-enc", "UTF-8", "-", str(output)],
+            input=data,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+        )
+        if result.returncode:
+            raise DocumentError("Не удалось прочитать PDF. Проверьте, что файл открывается без пароля.")
+        if output.stat().st_size > 512 * 1024 * 1024:
+            raise DocumentError("Текст документа слишком большой.")
+        try:
+            xml = ET.parse(output)
+        except ET.ParseError as error:
+            raise DocumentError("Не удалось прочитать текстовый слой PDF.") from error
+    pages, page_words = [], []
+    for page in xml.iter(XHTML + "page"):
+        width, height = float(page.get("width")), float(page.get("height"))
+        lines, words, offset = [], [], 0
+        for line in page.iter(XHTML + "line"):
+            parts = []
+            for word in line.iter(XHTML + "word"):
+                value = word.text or ""
+                if not value:
+                    continue
+                if parts:
+                    offset += 1
+                parts.append(value)
+                x1, y1, x2, y2 = (float(word.get(key)) for key in ("xMin", "yMin", "xMax", "yMax"))
+                if width > 0 and height > 0:
+                    box = [round(part, 6) for part in (x1 / width, y1 / height, (x2 - x1) / width, (y2 - y1) / height)]
+                    words.append((offset, offset + len(value), box))
+                offset += len(value)
+            if parts:
+                lines.append(" ".join(parts))
+                offset += 1
+        pages.append({"text": "\n".join(lines), "width": width, "height": height})
+        page_words.append(words)
+    return pages, page_words
+
+
+
+def located(value, match, group=0, offset=0):
+    start, end = match.span(group)
+    return value, [(offset + start, offset + end)]
+
+
+def find_number(text):
+    for pattern in NUMBER_PATTERNS:
+        if match := pattern.search(text):
+            return located(match[1].rstrip("./-"), match, 1)
+
+
+def find_date(text):
+    extractor = DatesExtractor(MorphVocab())
+    heading = re.search(r"^\s*договор\b", text[:2500], re.I | re.M)
+    start = heading.start() if heading else 0
+    header = re.split(
+        r"\bименуем\w*|заключили\s+настоящий\s+договор",
+        text[start:start + 1200], maxsplit=1, flags=re.I,
+    )[0]
+    labeled = [(match.end(), text[match.end():match.end() + 64], True) for match in DATE_LABEL.finditer(text)]
+    if reference := re.search(r"\bдоговор\b[^\n]{0,120}?\bот[ \t]+", header[:250], re.I):
+        labeled.append((start + reference.end(), header[reference.end():reference.end() + 64], True))
+    for offset, region, require_start in [*labeled, (start, header, False)]:
+        # Replace punctuation in place so Natasha's offsets still point to the original text.
+        clean = re.sub(r'["«»„“”]', " ", region)
+        clean = re.sub(r"(?<=\d)[/z-](?=\d)", ".", clean)
+        candidates = []
+        for match in ISO_DATE.finditer(region):
+            try:
+                value = date.fromisoformat(match[0]).isoformat()
+            except ValueError:
+                continue
+            candidates.append((*match.span(), value))
+        for match in extractor(clean):
+            year, month, day = match.fact.year, match.fact.month, match.fact.day
+            if not (year and month and day):
+                continue
+            try:
+                value = date(year, month, day).isoformat()
+            except ValueError:
+                continue
+            candidates.append((match.start, match.stop, value))
+
+        for left, right, value in sorted(candidates):
+            prefix = region[region.rfind("\n", 0, left) + 1:left]
+            if require_start:
+                if clean[:left].strip():
+                    continue
+            else:
+                if re.search(r"\b(?:до|устав\w*|доверенност\w*|выдан\w*)\b", prefix, re.I):
+                    continue
+                if re.search(r"\bот\b", prefix, re.I) and not re.search(r"\bдоговор\b", prefix, re.I):
+                    continue
+            if left and region[left - 1] in '"«„“':
+                left -= 1
+            return value, [(offset + left, offset + right)]
+
+
+def find_amount(text):
+    best, best_score = None, 0
+    for label in AMOUNT_LABEL.finditer(text):
+        tail = text[label.end():label.end() + 350]
+        link = AMOUNT_LINK.match(tail)
+        match = MONEY.match(tail[link.end():])
+        if not match:
+            continue
+        number = match["number"]
+        currency = match["prefix"] or match["currency"]
+        if not currency and not re.search(r"[:=]|составля|равна|размере", link.group(), re.IGNORECASE):
+            continue
+        if re.match(r"\s*(?:%|процент)", tail[link.end() + match.end():], re.IGNORECASE):
+            continue
+        if match["kopeks"]:
+            number = f"{number},{match['kopeks'].zfill(2)}"
+        if currency:
+            currency = "₽" if currency.lower().startswith("руб") or currency.upper() in {"RUB", "RUR"} else currency
+        score = 3 if label["total"] else (2 if "договор" in label.group().lower() else 1)
+        if score > best_score:
+            value = f"{number} {currency}" if currency else number
+            best = located(value, match, offset=label.end() + link.end())
+            best_score = score
+    return best
+
+
+
+def find_parties(text):
+    spans = []
+    for match in PARTY_LABEL.finditer(text):
+        value = PARTY_DETAILS.split(match[1], maxsplit=1)[0].rstrip()
+        if value and not re.match(rf"(?:{ROLE})\s*:|(?:ИНН|КПП|ОГРН|адрес|телефон)\b", value, re.I):
+            spans.append((match.start(1), match.start(1) + len(value)))
+
+    preamble = PREAMBLE_END.split(text[:5000], maxsplit=1)[0]
+    spans.extend(match.span() for match in PARTY_NAME.finditer(preamble))
+    if len(set(" ".join(text[start:end].split()).casefold() for start, end in spans)) < 2:
+        doc = Doc(preamble.replace("\n", " "))
+        doc.segment(Segmenter())
+        doc.tag_ner(NewsNERTagger(NewsEmbedding()))
+        for span in doc.spans:
+            if span.type not in (ORG, PER):
+                continue
+            before = preamble[max(0, span.start - 50):span.start]
+            if re.search(r"\b(?:в\s+лице|директор\w*)\b[^,]*$", before, re.I):
+                continue
+            prefix = re.search(rf"\b(?:{ORG_PREFIX}|{PERSON_PREFIX})\s*[«„\"]?$", before, re.I)
+            start = span.start - len(prefix[0]) if prefix else span.start
+            end = span.stop + (preamble[span.stop:span.stop + 1] in ('»', '“', '"'))
+            if not any(start < right and end > left for left, right in spans):
+                spans.append((start, end))
+
+    names = {}
+    for start, end in spans:
+        name = " ".join(text[start:end].split())
+        names.setdefault(name.casefold(), (name, (start, end)))
+    first_two = list(names.values())[:2]
+    if first_two:
+        return " / ".join(name for name, _ in first_two), [span for _, span in first_two]
+
+
+def make_anchors(spans, pages, page_words):
+    anchors = []
+    offset = 0
+    for index, page in enumerate(pages):
+        for start, end in spans:
+            first, last = max(0, start - offset), min(len(page["text"]), end - offset)
+            if first < last:
+                anchor = {"page": index + 1, "start": first, "end": last}
+                if page_words:
+                    anchor["boxes"] = [
+                        box for left, right, box in page_words[index] if left < last and right > first
+                    ]
+                anchors.append(anchor)
+        offset += len(page["text"]) + 1
+    return anchors
+
+
+def extract(pages, page_words):
+    text = "\n".join(page["text"] for page in pages).translate(str.maketrans("\u00a0\u2007\u202f\u2009\x00", "     "))
+    if not re.search(r"[А-Яа-яЁёA-Za-z0-9]", text):
+        raise DocumentError("В файле не найден текстовый слой.")
+    fields = {
+        "number": find_number(text),
+        "date": find_date(text),
+        "amount": find_amount(text),
+        "parties": find_parties(text),
+    }
+    values, anchors = {}, {}
+    for field, result in fields.items():
+        value, spans = result or (None, [])
+        values[field] = value
+        spans = [(start, start + len(text[start:end].rstrip())) for start, end in spans]
+        anchors[field] = make_anchors(spans, pages, page_words)
+    return {**values, "preview": {"pages": pages, "anchors": anchors}}
+
+
+def main():
+    data = sys.stdin.buffer.read()
+    try:
+        pages, page_words = read_pdf(data) if sys.argv[1] == "pdf" else read_docx(data)
+    except (KeyError, ET.ParseError, zipfile.BadZipFile, RuntimeError):
+        sys.exit(print_error("Не удалось прочитать структуру DOCX."))
+    except DocumentError as error:
+        sys.exit(print_error(str(error)))
+    except subprocess.TimeoutExpired:
+        sys.exit(print_error("Чтение PDF заняло слишком много времени."))
+
+    try:
+        print(json.dumps(extract(pages, page_words), ensure_ascii=False))
+    except DocumentError as error:
+        sys.exit(print_error(str(error)))
+
+
+def print_error(message):
+    print(message, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    main()
