@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Реестр договоров</title>
   <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/auth.js"></script>
   <script src="/registry.js" defer></script>
 </head>
 <body>
@@ -13,7 +14,12 @@
     <nav class="container nav" aria-label="Основная навигация">
       <a href="/">Главная</a>
       <a href="/registry" aria-current="page">Реестр</a>
+      <div class="nav-account">
+        <span id="account-name"></span>
+        <button id="logout" type="button">Выйти</button>
+      </div>
     </nav>
+    <p id="auth-status" class="container status nav-status" role="status"></p>
   </header>
   <main class="container">
     <h1 class="registry-title">Реестр договоров</h1>

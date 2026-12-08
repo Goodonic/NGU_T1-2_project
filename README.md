@@ -2,7 +2,7 @@
 
 На странице «Главная» можно загрузить русскоязычный PDF с текстовым слоем или DOCX размером до 10 МБ. Слева показаны миниатюры и номера страниц, по центру — документ, справа — найденные поля. Нажатие на поле прокручивает документ к жёлтой подсветке. PDF отображается с исходной вёрсткой, DOCX — в виде текста.
 
-На странице «Реестр» отображаются все записи из PostgreSQL, начиная с последних. Ссылка в колонке «Номер» открывает договор. Кнопка «Скачать оригинал» возвращает исходный файл.
+При первом открытии нажмите «Создать аккаунт». На странице «Реестр» отображаются договоры текущего аккаунта, начиная с последних. Ссылка в колонке «Номер» открывает договор. Кнопка «Скачать оригинал» возвращает исходный файл.
 
 ## Запуск через Docker Compose
 
@@ -24,4 +24,19 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 npm install
 DATABASE_URL='postgres://username:password@localhost:5432/contracts' npm start
+```
+
+## Договоры из версии без аккаунтов
+
+Эти записи остаются в базе без владельца. Чтобы перенести их в личный реестр, создайте нужный аккаунт и откройте `docker compose exec db psql -U contracts -d contracts`. В SQL ниже замените `мой_логин` на логин аккаунта и укажите нужные идентификаторы.
+
+```sql
+SELECT id, number, filename FROM contracts WHERE account_id IS NULL ORDER BY id;
+
+UPDATE contracts AS contract
+SET account_id = account.id
+FROM accounts AS account
+WHERE account.username = 'мой_логин'
+  AND contract.account_id IS NULL
+  AND contract.id IN (1, 2);
 ```

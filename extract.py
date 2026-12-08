@@ -31,7 +31,7 @@ ROLE = (
 )
 PARTY_LABEL = re.compile(
     rf"^[ \t]*(?:{ROLE})[ \t]*:[ \t]*(?:\n[ \t]*)?(?!(?:{ROLE})[ \t]*:)(\S[^\n]{{0,169}})$",
-    re.I | re.M,PER
+    re.I | re.M,
 )
 ORG_PREFIX = (
     r"ООО|ПАО|ОАО|ЗАО|НАО|АО|НКО|АНО|ФГБУ|ГБУ|МБУ|ФГУП|МУП|"
@@ -90,7 +90,7 @@ def read_docx(data):
             if node.tag == WORD + "t":
                 parts.append(node.text or "")
             elif node.tag == WORD + "tab":
-                parts.append(" ")PER
+                parts.append(" ")
             elif node.tag == WORD + "br":
                 parts.append("\f" if node.get(WORD + "type") == "page" else "\n")
             elif node.tag == WORD + "lastRenderedPageBreak":
