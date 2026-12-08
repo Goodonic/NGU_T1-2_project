@@ -14,6 +14,10 @@ docker compose up --build
 
 Откройте http://localhost:3000. PostgreSQL хранит записи в томе `contracts_data`.
 
+## Настройки сервера
+
+Настройки HTTP, PostgreSQL, сессий и обработки файлов находятся в `config.js`. Переменные окружения `HOST`, `PORT`, `DATABASE_URL` и `SECURE_COOKIES` читаются при запуске. При изменении лимита загрузки обновите также проверку в `public/app.js` и подпись в `public/index.html`. Лимиты чтения PDF и DOCX находятся в `extract.py`.
+
 ## Запуск без Docker
 
 Понадобятся Node.js 22+, Python 3.11 (как в Docker), `pdftotext` и `pdftoppm` из пакета `poppler-utils`, а также запущенный PostgreSQL с созданной базой. Приложение создаёт и обновляет таблицу при старте. Пользователю базы нужны права на создание таблицы и владение существующей таблицей при обновлении схемы.

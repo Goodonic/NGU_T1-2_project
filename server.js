@@ -2,34 +2,14 @@ import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import pg from 'pg';
+import { assets, config, contractColumns } from './config.js';
 
-/** Максимальный размер загружаемого файла в байтах. */
-const uploadLimit = 10 * 1024 * 1024;
-/** Срок действия сессии в секундах. */
-const sessionSeconds = 7 * 24 * 60 * 60;
 const deriveKey = promisify(scrypt);
-const emptySalt = Buffer.alloc(16);
-/** Абсолютный путь к скрипту извлечения полей из договора. */
-const extractor = fileURLToPath(new URL('./extract.py', import.meta.url));
-const assets = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/registry', ['registry.html', 'text/html; charset=utf-8']],
-  ['/login', ['login.html', 'text/html; charset=utf-8']],
-  ['/auth.js', ['auth.js', 'text/javascript; charset=utf-8']],
-  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/registry.js', ['registry.js', 'text/javascript; charset=utf-8']],
-]);
-const contractColumns = "id, number, to_char(contract_date, 'DD.MM.YYYY') AS date, amount, parties";
 
 /** Общий пул PostgreSQL. Метод db.query() автоматически освобождает соединение после запроса. */
-const db = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-  connectionTimeoutMillis: 5000,
-});
+const db = new pg.Pool(config.postgres);
 db.on('error', (error) => console.error('PostgreSQL:', error.message));
 
 /** Ошибка запроса с HTTP-статусом и сообщением для клиента. */
@@ -82,8 +62,8 @@ function sessionHash(token) {
 
 /** Возвращает хеш токена из cookie запроса или null при отсутствии подходящего токена. */
 function requestSession(request) {
-  const token = /(?:^|;\s*)contract_session=([a-f0-9]{64})(?=;|$)/.exec(request.headers.cookie ?? '');
-  return token ? sessionHash(token[1]) : null;
+  const token = /(?:^|;\s*)contract_session=([a-f0-9]+)(?=;|$)/.exec(request.headers.cookie ?? '');
+  return token?.[1].length === config.auth.sessionTokenBytes * 2 ? sessionHash(token[1]) : null;
 }
 
 /** Возвращает аккаунт из действующей сессии или null, если сессия отсутствует или истекла. */
@@ -102,7 +82,7 @@ async function signedInAccount(request) {
  * Переменная SECURE_COOKIES=1 добавляет атрибут Secure.
  */
 function setSessionCookie(response, token, maxAge) {
-  const secure = process.env.SECURE_COOKIES === '1' ? '; Secure' : '';
+  const secure = config.auth.secureCookies ? '; Secure' : '';
   response.setHeader('Set-Cookie',
     'contract_session=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + secure);
 }
@@ -130,7 +110,7 @@ async function handleAuth(request, response, pathname) {
     throw new RequestError(415, 'Ожидается JSON.');
   }
 
-  const body = await readBody(request, 4096, 'Слишком большой запрос.', 'Заполните форму.');
+  const body = await readBody(request, config.auth.bodyLimitBytes, 'Слишком большой запрос.', 'Заполните форму.');
   let credentials;
   try {
     credentials = JSON.parse(body);
@@ -148,8 +128,8 @@ async function handleAuth(request, response, pathname) {
 
   let account;
   if (creating) {
-    const salt = randomBytes(16);
-    const key = await deriveKey(password, salt, 64);
+    const salt = randomBytes(config.auth.passwordSaltBytes);
+    const key = await deriveKey(password, salt, config.auth.passwordKeyBytes);
     const { rows } = await db.query(
       'INSERT INTO accounts (username, password_salt, password_key) VALUES ($1, $2, $3) ' +
         'ON CONFLICT (username) DO NOTHING RETURNING id', [username, salt, key],
@@ -160,7 +140,9 @@ async function handleAuth(request, response, pathname) {
     const { rows } = await db.query('SELECT id, password_salt, password_key FROM accounts WHERE username = $1', [username]);
     account = rows[0];
     // Для неизвестного логина scrypt также применяется, чтобы сократить разницу во времени ответа.
-    const key = await deriveKey(password, account?.password_salt ?? emptySalt, 64);
+    const salt = account?.password_salt ?? Buffer.alloc(config.auth.passwordSaltBytes);
+    const keyLength = account?.password_key.length ?? config.auth.passwordKeyBytes;
+    const key = await deriveKey(password, salt, keyLength);
     if (!account || !timingSafeEqual(key, account.password_key)) {
       throw new RequestError(401, 'Неверный логин или пароль.');
     }
@@ -169,10 +151,10 @@ async function handleAuth(request, response, pathname) {
   // Новый вход отзывает предыдущую сессию этого браузера.
   const previous = requestSession(request);
   await db.query('DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1', [previous]);
-  const token = randomBytes(32).toString('hex');
+  const token = randomBytes(config.auth.sessionTokenBytes).toString('hex');
   await db.query('INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, $3)',
-    [sessionHash(token), account.id, new Date(Date.now() + sessionSeconds * 1000)]);
-  setSessionCookie(response, token, sessionSeconds);
+    [sessionHash(token), account.id, new Date(Date.now() + config.auth.sessionSeconds * 1000)]);
+  setSessionCookie(response, token, config.auth.sessionSeconds);
   return sendJson(response, creating ? 201 : 200, { username });
 }
 
@@ -187,7 +169,7 @@ async function handleAuth(request, response, pathname) {
 function runWithFile(command, args, file, maxBuffer) {
   return new Promise((resolve, reject) => {
     const child = execFile(command, args, {
-      timeout: 20_000,
+      timeout: config.documents.processTimeoutMs,
       maxBuffer,
       encoding: 'buffer',
     }, (error, stdout, stderr) => {
@@ -251,8 +233,8 @@ async function showContract(response, match, accountId) {
   );
   if (!rows[0]?.original) throw new RequestError(404, 'Страница документа не найдена.');
   const image = await runWithFile(
-    'pdftoppm', ['-f', page, '-l', page, '-scale-to', '1250', '-png', '-singlefile', '-'],
-    rows[0].original, 512 * 1024 * 1024,
+    'pdftoppm', ['-f', page, '-l', page, '-scale-to', String(config.documents.pdfScalePixels), '-png', '-singlefile', '-'],
+    rows[0].original, config.documents.pdfOutputLimitBytes,
   );
   if (!image.length) throw new RequestError(422, 'Не удалось отобразить страницу PDF.');
   response.writeHead(200, {
@@ -321,11 +303,13 @@ async function handle(request, response) {
       throw new RequestError(415, 'Выберите файл PDF или DOCX.');
     }
 
-    const file = await readBody(request, uploadLimit, 'Размер файла превышает 10 МБ.', 'Файл пуст.');
+    const { uploadLimitMiB, filenameLimit, extractorPath, extractorOutputLimitBytes } = config.documents;
+    const file = await readBody(request, uploadLimitMiB * 1024 * 1024,
+      'Размер файла превышает ' + uploadLimitMiB + ' МБ.', 'Файл пуст.');
     const filename = (url.searchParams.get('filename') || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
-    const safeName = filename && filename.length <= 255 ? filename : 'Договор.' + format;
+    const safeName = filename && filename.length <= filenameLimit ? filename : 'Договор.' + format;
     // Этот буфер ограничивает вывод Python. Размер входящего файла проверяется в readBody().
-    const output = await runWithFile('python3', [extractor, format], file, 512 * 1024 * 1024);
+    const output = await runWithFile('python3', [extractorPath, format], file, extractorOutputLimitBytes);
     const { number, date, amount, parties, preview } = JSON.parse(output.toString());
     const { rows } = await db.query(`
       INSERT INTO contracts (number, contract_date, amount, parties, filename, format, original, preview, account_id)
@@ -374,8 +358,7 @@ try {
   `);
   await db.query('CREATE INDEX IF NOT EXISTS contracts_account_id_idx ON contracts (account_id, id DESC)');
   // HOST и PORT задают адрес внутри контейнера. Порт на компьютере задаётся в compose.yaml.
-  const host = process.env.HOST || '127.0.0.1';
-  const port = Number(process.env.PORT || 3000);
+  const { host, port } = config.http;
   createServer(async (request, response) => {
     try {
       await handle(request, response);
