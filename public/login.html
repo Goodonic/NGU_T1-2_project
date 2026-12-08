@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Вход в реестр договоров</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/auth.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="container nav auth-brand">Реестр договоров</div>
+  </header>
+  <main class="container auth-main">
+    <section class="panel auth-panel" aria-labelledby="auth-title">
+      <h1 id="auth-title">Вход в аккаунт</h1>
+      <form id="auth-form" class="auth-form" method="post">
+        <label for="username">Логин</label>
+        <input id="username" name="username" type="text" autocomplete="username" required minlength="3" maxlength="32">
+        <label for="password">Пароль</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button id="auth-submit" type="submit">Войти</button>
+      </form>
+      <button id="auth-toggle" class="text-button" type="button">Создать аккаунт</button>
+      <p id="auth-status" class="status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
