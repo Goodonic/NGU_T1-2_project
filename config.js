@@ -16,6 +16,7 @@ export const config = {
     passwordSaltBytes: 16,
     passwordKeyBytes: 64,
     sessionTokenBytes: 32,
+    recoveryMinutes: 15,
   },
   documents: {
     uploadLimitMiB: 10,

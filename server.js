@@ -87,7 +87,28 @@ function setSessionCookie(response, token, maxAge) {
     'contract_session=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + secure);
 }
 
-/** Обрабатывает регистрацию, вход, выход и запрос данных текущего аккаунта. */
+/** Одновременно меняет пароль, погашает одноразовый код и завершает сессии аккаунта. */
+async function resetPassword(response, username, password, code) {
+  const normalized = typeof code === 'string' ? code.trim().toLowerCase() : '';
+  if (!normalized) throw new RequestError(400, 'Введите код восстановления.');
+  const salt = randomBytes(config.auth.passwordSaltBytes);
+  const key = await deriveKey(password, salt, config.auth.passwordKeyBytes);
+  const { rows } = await db.query(`
+    WITH changed AS (
+      UPDATE accounts SET password_salt = $1, password_key = $2,
+        recovery_hash = NULL, recovery_expires_at = NULL
+      WHERE username = $3 AND recovery_hash = $4 AND recovery_expires_at > now()
+      RETURNING id
+    ), revoked AS (
+      DELETE FROM sessions WHERE account_id IN (SELECT id FROM changed)
+    )
+    SELECT id FROM changed
+  `, [salt, key, username, sessionHash(normalized)]);
+  if (!rows.length) throw new RequestError(400, 'Проверьте логин и код. Возможно, срок действия кода истёк.');
+  return sendJson(response, 200, { username });
+}
+
+/** Обрабатывает регистрацию, вход, восстановление пароля, выход и запрос данных аккаунта. */
 async function handleAuth(request, response, pathname) {
   if (request.method === 'GET' && pathname === '/api/auth/me') {
     const account = await signedInAccount(request);
@@ -102,7 +123,8 @@ async function handleAuth(request, response, pathname) {
     return response.end();
   }
   const creating = pathname === '/api/auth/register';
-  if (request.method !== 'POST' || (!creating && pathname !== '/api/auth/login')) {
+  const resetting = pathname === '/api/auth/reset';
+  if (request.method !== 'POST' || (!creating && !resetting && pathname !== '/api/auth/login')) {
     throw new RequestError(404, 'Страница не найдена.');
   }
   const credentials = await readJsonForm(request);
@@ -111,6 +133,7 @@ async function handleAuth(request, response, pathname) {
   if (typeof password !== 'string' || !password) {
     throw new RequestError(400, 'Введите пароль.');
   }
+  if (resetting) return resetPassword(response, username, password, credentials.code);
 
   let account;
   if (creating) {
@@ -380,6 +403,11 @@ try {
       password_salt bytea NOT NULL,
       password_key bytea NOT NULL
     )
+  `);
+  await db.query(`
+    ALTER TABLE accounts
+      ADD COLUMN IF NOT EXISTS recovery_hash text,
+      ADD COLUMN IF NOT EXISTS recovery_expires_at timestamptz
   `);
   await db.query(`
     CREATE TABLE IF NOT EXISTS sessions (

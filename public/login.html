@@ -18,11 +18,17 @@
       <form id="auth-form" class="auth-form" method="post">
         <label for="username">Логин</label>
         <input id="username" name="username" type="text" autocomplete="username" required minlength="3" maxlength="32">
-        <label for="password">Пароль</label>
+        <div id="recovery-fields" hidden>
+          <p>Попросите администратора выдать одноразовый код для вашего логина. После смены пароля потребуется войти заново на всех устройствах.</p>
+          <label for="recovery-code">Код восстановления</label>
+          <input id="recovery-code" name="code" type="text" autocomplete="one-time-code" spellcheck="false" disabled required>
+        </div>
+        <label id="password-label" for="password">Пароль</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <button id="auth-submit" type="submit">Войти</button>
       </form>
       <button id="auth-toggle" class="text-button" type="button">Создать аккаунт</button>
+      <button id="forgot-password" class="text-button" type="button">Забыли пароль?</button>
       <p id="auth-status" class="status" role="status"></p>
     </section>
   </main>

@@ -491,6 +491,8 @@ main a { color: #155d60; font-weight: 600; text-underline-offset: 0.2em; }
 
 .auth-panel { padding: clamp(1.25rem, 5vw, 2rem); }
 .auth-panel h1 { font-size: 1.65rem; }
+#recovery-fields { display: grid; gap: 0.5rem; }
+#recovery-fields p { color: var(--muted); font-size: 0.9375rem; }
 .auth-panel .status:not(:empty) { margin-top: 0.75rem; }
 
 .auth-form {

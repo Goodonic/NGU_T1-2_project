@@ -16,32 +16,55 @@ if (form) {
   const submit = document.querySelector('#auth-submit');
   const toggle = document.querySelector('#auth-toggle');
   const password = form.elements.password;
-  let registering = false;
+  const forgot = document.querySelector('#forgot-password');
+  const recoveryFields = document.querySelector('#recovery-fields');
+  const code = form.elements.code;
+  const passwordLabel = document.querySelector('#password-label');
+  let mode = 'login';
 
-  toggle.addEventListener('click', () => {
-    registering = !registering;
-    title.textContent = registering ? 'Создание аккаунта' : 'Вход в аккаунт';
-    submit.textContent = registering ? 'Зарегистрироваться' : 'Войти';
-    toggle.textContent = registering ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт';
-    password.autocomplete = registering ? 'new-password' : 'current-password';
+  function setMode(nextMode) {
+    mode = nextMode;
+    const resetting = mode === 'reset';
+    const login = mode === 'login';
+    title.textContent = { login: 'Вход в аккаунт', register: 'Создание аккаунта', reset: 'Восстановление пароля' }[mode];
+    submit.textContent = { login: 'Войти', register: 'Зарегистрироваться', reset: 'Сменить пароль' }[mode];
+    toggle.textContent = login ? 'Создать аккаунт' : 'Вернуться ко входу';
+    forgot.hidden = !login;
+    recoveryFields.hidden = code.disabled = !resetting;
+    code.value = '';
+    passwordLabel.textContent = resetting ? 'Новый пароль' : 'Пароль';
+    password.autocomplete = login ? 'current-password' : 'new-password';
     password.value = '';
     showAuthError('');
-  });
+    form.elements.username.focus();
+  }
+
+  toggle.addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
+  forgot.addEventListener('click', () => setMode('reset'));
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
     toggle.disabled = true;
+    forgot.disabled = true;
     showAuthError('');
     try {
-      const response = await fetch('/api/auth/' + (registering ? 'register' : 'login'), {
+      const response = await fetch('/api/auth/' + mode, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: form.elements.username.value, password: password.value }),
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
       });
       const result = await response.json();
       if (!response.ok) {
         showAuthError(result.error);
+        return;
+      }
+      if (mode === 'reset') {
+        setMode('login');
+        const status = document.querySelector('#auth-status');
+        status.dataset.error = 'false';
+        status.textContent = 'Пароль изменён. Войдите с новым паролем.';
+        password.focus();
         return;
       }
       const next = new URLSearchParams(location.search).get('next') ?? '';
@@ -51,6 +74,7 @@ if (form) {
     } finally {
       submit.disabled = false;
       toggle.disabled = false;
+      forgot.disabled = false;
     }
   });
 } else {
