@@ -105,23 +105,9 @@ async function handleAuth(request, response, pathname) {
   if (request.method !== 'POST' || (!creating && pathname !== '/api/auth/login')) {
     throw new RequestError(404, 'Страница не найдена.');
   }
-  if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-    request.resume();
-    throw new RequestError(415, 'Ожидается JSON.');
-  }
-
-  const body = await readBody(request, config.auth.bodyLimitBytes, 'Слишком большой запрос.', 'Заполните форму.');
-  let credentials;
-  try {
-    credentials = JSON.parse(body);
-  } catch {
-    throw new RequestError(400, 'Некорректные данные формы.');
-  }
-  const username = typeof credentials?.username === 'string' ? credentials.username.trim().toLowerCase() : '';
+  const credentials = await readJsonForm(request);
+  const username = normalizeUsername(credentials?.username);
   const password = credentials?.password;
-  if (!/^[a-zа-яё0-9_-]{3,32}$/u.test(username)) {
-    throw new RequestError(400, 'Логин должен содержать 3–32 буквы, цифры, дефисы или подчёркивания.');
-  }
   if (typeof password !== 'string' || !password) {
     throw new RequestError(400, 'Введите пароль.');
   }
@@ -156,6 +142,65 @@ async function handleAuth(request, response, pathname) {
     [sessionHash(token), account.id, new Date(Date.now() + config.auth.sessionSeconds * 1000)]);
   setSessionCookie(response, token, config.auth.sessionSeconds);
   return sendJson(response, creating ? 201 : 200, { username });
+}
+
+/** Читает JSON из формы и ограничивает размер тела запроса. */
+async function readJsonForm(request, limit = config.auth.bodyLimitBytes) {
+  if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+    request.resume();
+    throw new RequestError(415, 'Ожидается JSON.');
+  }
+  const body = await readBody(request, limit, 'Слишком большой запрос.', 'Заполните форму.');
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new RequestError(400, 'Некорректные данные формы.');
+  }
+}
+
+/** Нормализует логин по тем же правилам для регистрации, входа и передачи договора. */
+function normalizeUsername(value) {
+  const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!/^[a-zа-яё0-9_-]{3,32}$/u.test(username)) {
+    throw new RequestError(400, 'Логин должен содержать 3–32 буквы, цифры, дефисы или подчёркивания.');
+  }
+  return username;
+}
+
+/** Копирует все выбранные договоры в реестр получателя одним SQL-запросом. */
+async function transferContracts(request, response, account) {
+  const data = await readJsonForm(request, config.documents.transferBodyLimitBytes);
+  const username = normalizeUsername(data?.username);
+  if (username === account.username) throw new RequestError(400, 'Выберите другой аккаунт.');
+  if (!Array.isArray(data.ids) || !data.ids.length) {
+    throw new RequestError(400, 'Выберите хотя бы один договор.');
+  }
+  const ids = [...new Set(data.ids)];
+  if (!ids.every((id) => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id) &&
+      BigInt(id) <= 9_223_372_036_854_775_807n)) {
+    throw new RequestError(400, 'Некорректный список договоров.');
+  }
+
+  const { rows: [result] } = await db.query(`
+    WITH selected AS (
+      SELECT id FROM contracts WHERE account_id = $1 AND id = ANY($2::bigint[])
+    ), recipient AS (
+      SELECT id FROM accounts WHERE username = $3
+    ), copies AS (
+      INSERT INTO contracts (number, contract_date, amount, parties, filename, format, original, preview, account_id)
+      SELECT source.number, source.contract_date, source.amount, source.parties,
+             source.filename, source.format, source.original, source.preview, recipient.id
+      FROM contracts AS source JOIN selected ON source.id = selected.id
+      CROSS JOIN recipient
+      WHERE (SELECT count(*) FROM selected) = cardinality($2::bigint[])
+      RETURNING id
+    )
+    SELECT EXISTS (SELECT 1 FROM recipient) AS recipient_exists,
+           (SELECT count(*)::int FROM copies) AS copied_count
+  `, [account.id, ids, username]);
+  if (!result.recipient_exists) throw new RequestError(404, 'Аккаунт получателя не найден.');
+  if (!result.copied_count) throw new RequestError(404, 'Часть выбранных договоров отсутствует в вашем реестре.');
+  return sendJson(response, 201, { username, copiedCount: result.copied_count });
 }
 
 /**
@@ -284,6 +329,10 @@ async function handle(request, response) {
       FROM contracts WHERE account_id = $1 ORDER BY id DESC
     `, [account.id]);
     return sendJson(response, 200, rows);
+  }
+
+  if (request.method === 'POST' && pathname === '/api/contracts/transfer') {
+    return transferContracts(request, response, account);
   }
 
   const contract = /^\/api\/contracts\/([1-9]\d{0,18})(?:\/(file|pages\/([1-9]\d{0,6})))?$/.exec(pathname);

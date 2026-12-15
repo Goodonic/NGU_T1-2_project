@@ -120,12 +120,6 @@ button:disabled { cursor: wait; }
   padding: 1.25rem 1.5rem;
 }
 
-#document-count {
-  color: var(--muted);
-  font-size: 0.9375rem;
-  font-variant-numeric: tabular-nums;
-}
-
 .table-scroll { overflow-x: auto; }
 
 table {
@@ -196,6 +190,8 @@ main a { color: #155d60; font-weight: 600; text-underline-offset: 0.2em; }
 .registry td:last-child { width: 1%; }
 
 .delete-button {
+  min-width: 6rem;
+  white-space: nowrap;
   min-height: 2rem;
   padding: 0.3rem 0.55rem;
   background: #fff;
@@ -205,6 +201,34 @@ main a { color: #155d60; font-weight: 600; text-underline-offset: 0.2em; }
 }
 
 .delete-button:hover:enabled { background: #fff0ef; }
+
+.registry-heading { flex-wrap: wrap; }
+
+.transfer-button {
+  min-height: 2rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--accent);
+  font-size: 0.875rem;
+}
+
+.transfer-button:hover:enabled { background: #eef4f7; }
+
+.transfer-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  color: inherit;
+}
+
+.transfer-dialog::backdrop { background: #14293cb3; }
+.transfer-dialog h2 { margin: 0 0 0.5rem; }
+.transfer-dialog .status:empty { display: none; }
+.transfer-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.transfer-selection { min-width: 0; margin: 0 0 0.5rem; padding: 0.5rem; border: 1px solid var(--border); }
+.transfer-documents { max-height: 15rem; overflow: auto; }
+.transfer-documents label { display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.4rem; overflow-wrap: anywhere; }
+.transfer-documents input[type="checkbox"] { width: auto; margin: 0.25em 0 0; flex: 0 0 auto; }
 
 .workspace {
   width: min(100% - 2rem, 94rem);

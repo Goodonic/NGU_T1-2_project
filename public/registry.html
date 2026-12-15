@@ -26,8 +26,8 @@
     <section class="panel registry" aria-labelledby="registry-title">
       <div class="registry-heading">
         <h2 id="registry-title">Документы</h2>
+        <button id="open-transfer" class="transfer-button" type="button" disabled>Передать документы</button>
         <a class="new-link" href="/">Добавить договор</a>
-        <span id="document-count" aria-live="polite"></span>
       </div>
       <p id="registry-status" class="status registry-status" role="status"></p>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица договоров">
@@ -47,6 +47,23 @@
         </table>
       </div>
     </section>
+    <dialog id="transfer-dialog" class="panel transfer-dialog" aria-labelledby="transfer-title">
+      <h2 id="transfer-title">Передать документы</h2>
+      <p>Получатель получит копии. Оригиналы останутся в вашем реестре.</p>
+      <form id="transfer-form" class="auth-form">
+        <fieldset id="transfer-selection" class="transfer-selection">
+          <legend>Выберите документы</legend>
+          <div id="transfer-documents" class="transfer-documents"></div>
+        </fieldset>
+        <label for="transfer-username">Логин получателя</label>
+        <input id="transfer-username" name="username" type="text" required maxlength="32" autofocus>
+        <p id="transfer-status" class="status" role="status" data-error="true"></p>
+        <div class="transfer-buttons">
+          <button id="transfer-cancel" class="text-button" type="button">Отмена</button>
+          <button id="transfer-submit" type="submit">Передать</button>
+        </div>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>

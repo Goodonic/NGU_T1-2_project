@@ -19,6 +19,7 @@ export const config = {
   },
   documents: {
     uploadLimitMiB: 10,
+    transferBodyLimitBytes: 64 * 1024,
     filenameLimit: 255,
     extractorPath: fileURLToPath(new URL('./extract.py', import.meta.url)),
     processTimeoutMs: 20_000,
