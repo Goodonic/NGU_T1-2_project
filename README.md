@@ -28,6 +28,18 @@ docker compose exec app node recovery.js мой_логин
 
 Передайте код лично владельцу. Код действует 15 минут и подходит для одной смены пароля. При выдаче нового кода предыдущий аннулируется.
 
+## Тесты
+
+Для запуска с установленной в образе Natasha выполните в корне проекта
+
+```sh
+docker compose run --rm --build --no-deps app npm test
+```
+
+Compose соберёт образ, запустит тесты в отдельном контейнере и удалит его после завершения. PostgreSQL для этих тестов не требуется. В выводе Python найдите строку `test_natasha_russian_date` со статусом `ok`.
+
+В корне проекта выполните `npm test` с Node.js 22.15+ и Python 3.11+. Тесты серверных обработчиков и реестра используют встроенный `node:test` с подменами базы, внешних процессов и браузерного DOM. Тесты Python запускаются через `unittest`. Проверка даты с Natasha и чтение примера PDF пропускаются, если соответствующие зависимости отсутствуют. Для полного прогона установите зависимости из `requirements.txt` и `poppler-utils`.
+
 ## Настройки сервера
 
 Настройки HTTP, PostgreSQL, сессий и обработки файлов находятся в `config.js`. Переменные окружения `HOST`, `PORT`, `DATABASE_URL` и `SECURE_COOKIES` читаются при запуске. При изменении лимита загрузки обновите также проверку в `public/app.js` и подпись в `public/index.html`. Лимиты чтения PDF и DOCX находятся в `extract.py`.
@@ -44,17 +56,3 @@ npm install
 DATABASE_URL='postgres://username:password@localhost:5432/contracts' npm start
 ```
 
-## Договоры из версии без аккаунтов
-
-Эти записи остаются в базе без владельца. Чтобы перенести их в личный реестр, создайте нужный аккаунт и откройте `docker compose exec db psql -U contracts -d contracts`. В SQL ниже замените `мой_логин` на логин аккаунта и укажите нужные идентификаторы.
-
-```sql
-SELECT id, number, filename FROM contracts WHERE account_id IS NULL ORDER BY id;
-
-UPDATE contracts AS contract
-SET account_id = account.id
-FROM accounts AS account
-WHERE account.username = 'мой_логин'
-  AND contract.account_id IS NULL
-  AND contract.id IN (1, 2);
-```

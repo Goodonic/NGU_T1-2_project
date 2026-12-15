@@ -13,5 +13,7 @@ COPY package.json ./
 RUN npm install --omit=dev
 COPY server.js config.js recovery.js extract.py ./
 COPY public ./public
+COPY tests ./tests
+COPY examples/dogovor-uslug.docx examples/dogovor-postavki.pdf ./examples/
 USER node
 CMD ["npm", "start"]

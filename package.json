@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
-  "scripts": { "start": "node server.js" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/server.test.js && node tests/registry.test.js && python3 -m unittest discover -s tests -v"
+  },
   "dependencies": { "pg": "^8.13.1" }
 }
