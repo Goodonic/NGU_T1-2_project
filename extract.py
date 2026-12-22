@@ -7,50 +7,55 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date
+from functools import cache
 from pathlib import Path
 
-from natasha import ORG, PER, DatesExtractor, Doc, MorphVocab, NewsEmbedding, NewsNERTagger, Segmenter
+from natasha import ORG, PER, DatesExtractor, Doc, MoneyExtractor, MorphVocab, NewsEmbedding, NewsNERTagger, Segmenter
 
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 XHTML = "{http://www.w3.org/1999/xhtml}"
 TEXT_LIMIT = 512 * 1024 * 1024
 
-NUMBER = r"([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9./_–-]{0,63})"
+DOCUMENT = r"(?:договор|контракт|соглашение)"
+DOCUMENT_GEN = r"(?:договора|контракта|соглашения)"
+MARK = r"(?:№|\bN[оo°]?\.?(?=\s|\d))"
+NUMBER = r"([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*(?:[ \t]*[/–—-][ \t]*(?!от\b)[A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*)*)"
 NUMBER_PATTERNS = (
-    re.compile(rf"^\s*(?:номер\s+договора|№\s*договора)\s*[:№]?\s*{NUMBER}", re.I | re.M),
-    re.compile(rf"\bдоговор(?:а)?\b[^\n№]{{0,80}}?(?:\n[ \t]*)?(?:№|N[oо°]?(?=\s*[0-9]))\s*{NUMBER}", re.I),
+    re.compile(rf"^\s*(?:номер|№)\s+{DOCUMENT_GEN}\s*[:№]?\s*{NUMBER}", re.I | re.M),
+    re.compile(rf"\b(?:{DOCUMENT}|{DOCUMENT_GEN})\b[^№]{{0,120}}?{MARK}\s*{NUMBER}", re.I),
+    re.compile(rf"^[ \t]*{MARK}\s*{NUMBER}", re.I | re.M),
 )
-DATE_LABEL = re.compile(r"\bдата\s+(?:заключения(?:\s+договора)?|договора)\s*[:–—-]?\s*", re.I)
+DATE_LABEL = re.compile(rf"\bдата\s+(?:(?:заключения|подписания)(?:\s+{DOCUMENT_GEN})?|{DOCUMENT_GEN})\s*[:–—-]?\s*", re.I)
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 PREAMBLE_END = re.compile(r"заключили\s+настоящий\s+договор", re.I)
 ROLE = (
     r"заказчик|исполнитель|покупатель|продавец|поставщик|подрядчик|"
     r"генподрядчик|арендодатель|арендатор|заимодавец|займодавец|за[её]мщик|"
     r"принципал|агент|лицензиар|лицензиат|доверитель|поверенный|клиент|"
-    r"работодатель|работник|страхователь|страховщик|сторона[ -]*[12]"
+    r"работодатель|работник|страхователь|страховщик|перевозчик|грузоотправитель|экспедитор|субподрядчик|лизингодатель|лизингополучатель|сторона[ -]*[12]"
 )
 PARTY_LABEL = re.compile(
-    rf"^[ \t]*(?:{ROLE})[ \t]*:[ \t]*(?:\n[ \t]*)?(?!(?:{ROLE})[ \t]*:)(\S[^\n]{{0,169}})$",
+    rf"^[ \t]*(?:{ROLE})[ \t]*[:–—-][ \t]*(?:\n[ \t]*)?(?!(?:{ROLE})[ \t]*:)(\S[^\n]{{0,169}})$",
     re.I | re.M,
 )
 ORG_PREFIX = (
     r"ООО|ПАО|ОАО|ЗАО|НАО|АО|НКО|АНО|ФГБУ|ГБУ|МБУ|ФГУП|МУП|"
-    r"общество с ограниченной ответственностью|(?:публичное )?акционерное общество"
+    r"общество\s+с\s+ограниченной\s+ответственностью|(?:(?:публичное|открытое|закрытое)\s+)?акционерное\s+общество"
 )
-PERSON_PREFIX = r"ИП|индивидуальный предприниматель|гражданин(?:ка)?"
+PERSON_PREFIX = r"ИП|индивидуальный предприниматель|гражданин|гражданка"
 PARTY_NAME = re.compile(
-    rf'\b(?:(?i:{ORG_PREFIX})\s+(?:«[^»]{{1,120}}»|„[^“]{{1,120}}“|"[^"]{{1,120}}")'
+    rf'\b(?:(?i:{ORG_PREFIX})\s*(?:«[^»]{{1,120}}»|„[^“]{{1,120}}“|“[^”]{{1,120}}”|"[^"]{{1,120}}")'
     rf'|(?i:{PERSON_PREFIX})\s+[А-ЯЁ][а-яё-]+\s+'
     rf'(?:[А-ЯЁ]\.\s*[А-ЯЁ]\.|[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+)?))'
 )
 PARTY_DETAILS = re.compile(r" {2,}|[;,]|\s+(?:в\s+лице|ИНН|КПП|ОГРН|паспорт)\b", re.I)
 
 AMOUNT_LABEL = re.compile(
-    r"(?P<total>\b(?:общая|полная|итоговая)\s+(?:сумма|стоимость|цена)"
-    r"(?:\s+(?:настоящего\s+)?договора|\s+(?:работ|услуг|товаров))?"
+    r"(?P<total>\b(?:общая|полная|итоговая|совокупная)\s+(?:сумма|стоимость|цена)"
+    r"(?:\s+(?:настоящего\s+)?(?:договора|контракта|соглашения)|\s+(?:работ|услуг|товаров|товара))?"
     r"|\b(?:итого|всего)\s+к\s+оплате)"
-    r"|\b(?:сумма|стоимость|цена)\s+(?:по\s+)?(?:настоящему\s+|настоящего\s+)?договор[ау]"
-    r"|\b(?:стоимость|цена)\s+(?:выполнения\s+)?(?:работ|услуг|товаров)"
+    r"|\b(?:сумма|стоимость|цена)\s+(?:по\s+)?(?:настоящему\s+|настоящего\s+)?(?:договор[ау]|контракт[ау]|соглашени[яю])"
+    r"|\b(?:стоимость|цена)\s+(?:выполнения\s+)?(?:работ|услуг|товаров|товара)"
     r"|(?m:^[ \t]*(?:итого|сумма)(?=[ \t]*[:=]))",
     re.IGNORECASE,
 )
@@ -61,13 +66,13 @@ CURRENCY = (
 )
 MONEY_NUMBER = r"(?:[0-9]{1,3}(?:[ .][0-9]{3})+|[0-9]+)(?:[,.][0-9]{1,2})?"
 MONEY = re.compile(
-    rf"^\s*(?:(?P<prefix>[₽$€])\s*)?(?P<number>{MONEY_NUMBER})(?![0-9])"
+    rf"^\s*(?:(?P<prefix>RUB|USD|EUR|KZT|CNY|[₽$€])\s*)?(?P<number>{MONEY_NUMBER})(?![0-9])"
     rf"(?:\s*\([^()0-9]{{1,160}}\))?\s*(?P<currency>{CURRENCY})?(?!\w)"
     rf"(?:\s+(?P<kopeks>[0-9]{{1,2}})\s*коп(?:еек|ейк[аи])?\.?)?",
     re.IGNORECASE,
 )
 AMOUNT_LINK = re.compile(
-    r"^\s*(?:(?:составляет|равна|составит|установлена\s+в\s+размере|"
+    r"^\s*(?:(?:(?:с учетом|с учётом|включая|без|с)\s+НДС\s*,?\s*)?(?:составляет|равна|составит|установлена\s+в\s+размере|"
     r"устанавливается\s+в\s+размере|определена\s+в\s+размере|в\s+размере)\b\s*)?[:=–—-]?\s*",
     re.IGNORECASE,
 )
@@ -157,20 +162,28 @@ def located(value, match, group=0, offset=0):
 
 def find_number(text):
     for pattern in NUMBER_PATTERNS:
-        if match := pattern.search(text):
-            return located(match[1].rstrip("./-"), match, 1)
+        for match in pattern.finditer(text):
+            raw = match[1].rstrip(".")
+            number = re.sub(r"[ \t]+", "", raw)
+            if not number or len(number) > 64 or number.casefold() in {"от", "дата", "г", "договора"}:
+                continue
+            return number, [(match.start(1), match.start(1) + len(raw))]
 
 
 def find_date(text):
     extractor = DatesExtractor(MorphVocab())
-    heading = re.search(r"^\s*договор\b", text[:2500], re.I | re.M)
+    # Номер вида 12/03/2024 не должен конкурировать с датой подписания.
+    if number := find_number(text[:2500]):
+        left, right = number[1][0]
+        text = text[:left] + " " * (right - left) + text[right:]
+    heading = re.search(rf"^\s*{DOCUMENT}\b", text[:2500], re.I | re.M)
     start = heading.start() if heading else 0
     header = re.split(
         r"\bименуем\w*|заключили\s+настоящий\s+договор",
         text[start:start + 1200], maxsplit=1, flags=re.I,
     )[0]
     labeled = [(match.end(), text[match.end():match.end() + 64], True) for match in DATE_LABEL.finditer(text)]
-    if reference := re.search(r"\bдоговор\b[^\n]{0,120}?\bот[ \t]+", header[:250], re.I):
+    if reference := re.search(rf"\b{DOCUMENT}\b[^\n]{{0,120}}?\s+от\s+", header[:250], re.I):
         labeled.append((start + reference.end(), header[reference.end():reference.end() + 64], True))
     for offset, region, require_start in [*labeled, (start, header, False)]:
         # Replace punctuation in place so Natasha's offsets still point to the original text.
@@ -187,6 +200,9 @@ def find_date(text):
             year, month, day = match.fact.year, match.fact.month, match.fact.day
             if not (year and month and day):
                 continue
+            # Для двузначного года используем окно 1970–2069.
+            if year < 1970 and re.search(r"[.]\s*\d{2}\s*(?:г\.?)?$", clean[match.start:match.stop]):
+                year += 100
             try:
                 value = date(year, month, day).isoformat()
             except ValueError:
@@ -201,11 +217,16 @@ def find_date(text):
             else:
                 if re.search(r"\b(?:до|устав\w*|доверенност\w*|выдан\w*)\b", prefix, re.I):
                     continue
-                if re.search(r"\bот\b", prefix, re.I) and not re.search(r"\bдоговор\b", prefix, re.I):
+                if re.search(r"\bот\b", prefix, re.I) and not re.search(rf"\b{DOCUMENT}\b", prefix, re.I):
                     continue
             if left and region[left - 1] in '"«„“':
                 left -= 1
             return value, [(offset + left, offset + right)]
+
+
+@cache
+def money_extractor():
+    return MoneyExtractor(MorphVocab())
 
 
 def find_amount(text):
@@ -213,7 +234,21 @@ def find_amount(text):
     for label in AMOUNT_LABEL.finditer(text):
         tail = text[label.end():label.end() + 350]
         link = AMOUNT_LINK.match(tail)
-        match = MONEY.match(tail[link.end():])
+        region = tail[link.end():]
+        offset = label.end() + link.end()
+        score = 3 if label["total"] else (2 if re.search(DOCUMENT, label.group(), re.I) else 1)
+        if score <= best_score:
+            continue
+        # Не принимать «1,5 млн рублей» за сумму 1,5 без валюты.
+        if re.match(rf"{MONEY_NUMBER}\s*(?:тыс\w*|млн|миллион\w*|млрд|миллиард\w*|р)\b", region, re.I):
+            money = next(iter(money_extractor()(region)), None)
+            if money and money.start == 0:
+                unit = "₽" if money.fact.currency == "RUB" else money.fact.currency
+                amount = f"{money.fact.amount:.2f}".removesuffix(".00").replace(".", ",")
+                best = (f"{amount} {unit}", [(offset, offset + money.stop)])
+                best_score = score
+            continue
+        match = MONEY.match(region)
         if not match:
             continue
         number = match["number"]
@@ -222,15 +257,13 @@ def find_amount(text):
             continue
         if re.match(r"\s*(?:%|процент)", tail[link.end() + match.end():], re.IGNORECASE):
             continue
-        if match["kopeks"]:
+        if match["kopeks"] and not re.search(r"[.,]\d{1,2}$", number):
             number = f"{number},{match['kopeks'].zfill(2)}"
         if currency:
             currency = "₽" if currency.lower().startswith("руб") or currency.upper() in {"RUB", "RUR"} else currency
-        score = 3 if label["total"] else (2 if "договор" in label.group().lower() else 1)
-        if score > best_score:
-            value = f"{number} {currency}" if currency else number
-            best = located(value, match, offset=label.end() + link.end())
-            best_score = score
+        value = f"{number} {currency}" if currency else number
+        best = located(value, match, offset=offset)
+        best_score = score
     return best
 
 
@@ -238,7 +271,8 @@ def find_amount(text):
 def find_parties(text):
     spans = []
     for match in PARTY_LABEL.finditer(text):
-        value = PARTY_DETAILS.split(match[1], maxsplit=1)[0].rstrip()
+        name = PARTY_NAME.match(text, match.start(1))
+        value = name[0] if name else PARTY_DETAILS.split(match[1], maxsplit=1)[0].rstrip()
         if value and not re.match(rf"(?:{ROLE})\s*:|(?:ИНН|КПП|ОГРН|адрес|телефон)\b", value, re.I):
             spans.append((match.start(1), match.start(1) + len(value)))
 
@@ -286,7 +320,23 @@ def make_anchors(spans, pages, page_words):
     return anchors
 
 
-def extract(pages, page_words):
+def party_roles(text, spans):
+    roles = []
+    for index, (start, end) in enumerate(spans):
+        before = text[max(0, start - 80):start]
+        limit = spans[index + 1][0] if index + 1 < len(spans) else len(text)
+        after = text[end:min(limit, end + 500)]
+        role = re.search(rf"\b({ROLE})\s*[:–—-]\s*$", before, re.I)
+        if not role:
+            role = re.search(
+                rf'\b(?:именуем\w*|далее|в\s+дальнейшем)\b[\s\w,()–—-]{{0,45}}?[«„“"]?({ROLE})\b',
+                after, re.I,
+            )
+        roles.append(role[1].capitalize() if role else None)
+    return roles
+
+
+def extract(pages, page_words, *, include_roles=False):
     text = "\n".join(page["text"] for page in pages).translate(str.maketrans("\u00a0\u2007\u202f\u2009\x00", "     "))
     if not re.search(r"[А-Яа-яЁёA-Za-z0-9]", text):
         raise DocumentError("В файле не найден текстовый слой.")
@@ -297,11 +347,15 @@ def extract(pages, page_words):
         "parties": find_parties(text),
     }
     values, anchors = {}, {}
-    for field, result in fields.items():
+    for field, resul	0,959677	21.12.2026, 21:59:54
+2
+Чеботников Дмитрий Максимович	0,762097t in fields.items():
         value, spans = result or (None, [])
         values[field] = value
         spans = [(start, start + len(text[start:end].rstrip())) for start, end in spans]
         anchors[field] = make_anchors(spans, pages, page_words)
+    if include_roles:
+        values["roles"] = party_roles(text, fields["parties"][1]) if fields["parties"] else []
     return {**values, "preview": {"pages": pages, "anchors": anchors}}
 
 

@@ -114,3 +114,54 @@ class DocumentTests(unittest.TestCase):
         mark = extract.make_anchors(spans, pages, words)[0]
         self.assertEqual(mark["page"], 2)
         self.assertTrue(mark["boxes"])
+
+
+class ContractVariantsTests(unittest.TestCase):
+    def test_spaced_number_preserves_highlight(self):
+        text = "Государственный контракт No. А - 15 / 26 от 05.05.26"
+        number, [(start, end)] = extract.find_number(text)
+        self.assertEqual(number, "А-15/26")
+        self.assertEqual(text[start:end], "А - 15 / 26")
+
+    def test_roles_from_preamble_and_labels(self):
+        text = ('ООО«Вектор», именуемое далее «Перевозчик», и АО “Склад”, '
+                'именуемое в дальнейшем «Грузоотправитель»')
+        names, spans = extract.find_parties(text)
+        self.assertEqual(names, 'ООО«Вектор» / АО “Склад”')
+        self.assertEqual(extract.party_roles(text, spans), ["Перевозчик", "Грузоотправитель"])
+        text = 'Заказчик — ООО «Север» ИНН 123\nПодрядчик: ИП Иванов И.И.'
+        _, spans = extract.find_parties(text)
+        self.assertEqual(extract.party_roles(text, spans), ["Заказчик", "Подрядчик"])
+
+    def test_vega_currency_and_grouping(self):
+        import solve_vega
+        for raw, value, code in [
+            ("3.000,25 USD", 3000.25, "USD"), ("1 250,00 €", 1250, "EUR"),
+            ("50 тенге", 50, "KZT"), ("75 юаней", 75, "CNY"), ("100", 100, None),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(solve_vega.parse_amount(raw), {"value": value, "currency": code})
+
+    @unittest.skipUnless(HAS_NATASHA, "Требуется установленная Natasha")
+    def test_multipliers(self):
+        text = "Цена контракта с учетом НДС составляет 1,5 млн рублей"
+        value, [(start, end)] = extract.find_amount(text)
+        self.assertEqual(value, "1500000 ₽")
+        self.assertEqual(text[start:end], "1,5 млн рублей")
+        self.assertEqual(extract.find_amount("Цена соглашения: 12 тыс. руб.")[0], "12000 ₽")
+
+    @unittest.skipUnless(HAS_NATASHA, "Требуется установленная Natasha")
+    def test_date_separate_from_number(self):
+        text = "Договор № 12/03/2024\nг. Москва 10.11.2025"
+        self.assertEqual(extract.find_date(text)[0], "2025-11-10")
+        self.assertEqual(extract.find_date("Контракт № Б-12 от 01.02.24")[0], "2024-02-01")
+
+    @unittest.skipUnless(HAS_NATASHA, "Требуется установленная Natasha")
+    def test_vega_docx(self):
+        import solve_vega
+        result = solve_vega.extract_for_file(EXAMPLES / "dogovor-uslug.docx")
+        self.assertEqual(result["parties"], [
+            {"name": "ООО «Ясный берег»", "role": "Заказчик"},
+            {"name": "ИП Крылова Мария Андреевна", "role": "Исполнитель"},
+        ])
+        self.assertEqual(result["total_amount"], {"value": 72800, "currency": "RUB"})
