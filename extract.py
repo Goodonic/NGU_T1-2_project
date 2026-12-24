@@ -347,9 +347,7 @@ def extract(pages, page_words, *, include_roles=False):
         "parties": find_parties(text),
     }
     values, anchors = {}, {}
-    for field, resul	0,959677	21.12.2026, 21:59:54
-2
-Чеботников Дмитрий Максимович	0,762097t in fields.items():
+    for field, result in fields.items():
         value, spans = result or (None, [])
         values[field] = value
         spans = [(start, start + len(text[start:end].rstrip())) for start, end in spans]
