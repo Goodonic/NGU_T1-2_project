@@ -44,6 +44,10 @@ NUMBER_PATTERNS = (
         re.I | re.M,
     ),
     re.compile(rf"^[ \t]*{MARK}\s*(?:\n[ \t]*)?{NUMBER}", re.I | re.M),
+    re.compile(
+        rf"^\s*{DOCUMENT}[ \t]+[^\n]{{1,120}}\n[ \t]*(?:{MARK}\s*)?([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._/-]*)(?=\s+(?:от\b|г\.|$))",
+        re.I | re.M,
+    ),
 )
 MONTH_WORDS = (
     r"(?:январ[ьяе]|феврал[ьяе]|март[ае]?|апрел[ьяе]|ма[яе]|июн[ьяе]|"
@@ -112,6 +116,19 @@ def read_docx(data):
         if entry.file_size > TEXT_LIMIT:
             raise DocumentError("Текст документа слишком большой.")
         xml = ET.fromstring(archive.read(entry))
+        extras = []
+        for name in sorted(archive.namelist()):
+            if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name):
+                info = archive.getinfo(name)
+                if info.file_size <= TEXT_LIMIT:
+                    h_xml = ET.fromstring(archive.read(info))
+                    h_lines = [
+                        "".join(t.text or "" for t in p.iter(WORD + "t")).strip()
+                        for p in h_xml.iter(WORD + "p")
+                    ]
+                    merged = " ".join(line for line in h_lines if line)
+                    if merged:
+                        extras.append(merged)
     paragraphs = []
     for paragraph in xml.iter(WORD + "p"):
         parts = []
@@ -130,6 +147,8 @@ def read_docx(data):
     for section in "\n".join(paragraphs).split("\f"):
         lines = section.strip("\n").split("\n")
         pages.extend({"text": "\n".join(lines[i:i + 40])} for i in range(0, len(lines), 40))
+    if extras:
+        pages.insert(0, {"text": "\n".join(extras)})
     return pages, []
 
 
@@ -283,8 +302,14 @@ def _collect_date_candidates(region, offset, extractor):
         ctx_before = clean[max(0, left - 60):left]
         ctx_after = clean[right:min(len(clean), right + 30)]
         score = 0
-        if re.search(rf"\b(?:дата\s+(?:заключения|подписания)|{DOCUMENT}\s+от|от)\b", ctx_before, re.I):
+        if re.search(rf"\b(?:дата\s+(?:заключения|подписания)|{DOCUMENT}\s+от)\b", ctx_before, re.I):
             score += 25
+        elif re.search(r"\bот\b", ctx_before, re.I) and not re.search(
+            r"\b(?:сч[её]т\w*|акт\w*|накладн\w*|упд\b|доверенност\w*|приложен\w*)",
+            ctx_before,
+            re.I,
+        ):
+            score += 15
         if offset < 800:
             score += 10
         elif offset < 2500:
@@ -293,6 +318,8 @@ def _collect_date_candidates(region, offset, extractor):
             score -= 40
         if re.search(r"\b(?:действует\s+до|срок\s+действ\w*|окончани\w*|истека[её]т|до)\b", ctx_before, re.I):
             score -= 25
+        if re.search(r"\b(?:сч[её]т\w*|акт\w*|накладн\w*|упд\b)", ctx_before, re.I):
+            score -= 35
         if re.match(r"\s*(?:г\.|года)\s*$", ctx_after) and score == 0:
             score += 2
         adj_left = left - (1 if left and region[left - 1] in '"«„“' else 0)
