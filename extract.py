@@ -19,11 +19,35 @@ TEXT_LIMIT = 512 * 1024 * 1024
 DOCUMENT = r"(?:договор|контракт|соглашение)"
 DOCUMENT_GEN = r"(?:договора|контракта|соглашения)"
 MARK = r"(?:№|\bN[оo°]?\.?(?=\s|\d))"
-NUMBER = r"([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*(?:[ \t]*[/–—-][ \t]*(?!от\b)[A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*)*)"
+NUMBER = (
+    r"([A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*(?:[ \t]*[/\\–—-][ \t]*(?!от\b)[A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9._]*)*)"
+)
+DOC_EXCLUDED_NUMBER = re.compile(
+    r"\b(?:паспорт\w*|доверенност\w*|приложен\w*|акт\w*|сч[её]т\w*|устав\w*|свидетельств\w*|лицензи\w*)\b",
+    re.I,
+)
+DOC_NO_NUMBER = re.compile(
+    rf"^\s*{DOCUMENT}\s+(?:б/н|б\s*/\s*н|без\s+номера)\b",
+    re.I | re.M,
+)
 NUMBER_PATTERNS = (
-    re.compile(rf"^\s*(?:номер|№)\s+{DOCUMENT_GEN}\s*[:№]?\s*{NUMBER}", re.I | re.M),
-    re.compile(rf"\b(?:{DOCUMENT}|{DOCUMENT_GEN})\b[^№]{{0,120}}?{MARK}\s*{NUMBER}", re.I),
-    re.compile(rf"^[ \t]*{MARK}\s*{NUMBER}", re.I | re.M),
+    re.compile(
+        rf"^\s*(?:номер|№)\s+{DOCUMENT_GEN}\s*[:№]?\s*(?:\n[ \t]*)?{NUMBER}",
+        re.I | re.M,
+    ),
+    re.compile(
+        rf"\b(?:{DOCUMENT}|{DOCUMENT_GEN})\b[^№\n]{{0,80}}?(?:\n[ \t]*)?{MARK}\s*(?:\n[ \t]*)?{NUMBER}",
+        re.I,
+    ),
+    re.compile(
+        rf"^\s*{DOCUMENT}(?:\s+(?:поставки|подряда|аренды|услуг|купли-продажи|перевозки|лицензионный))?\s*[:\-–—]?\s*(?:\n[ \t]*|{MARK}\s*)?{NUMBER}",
+        re.I | re.M,
+    ),
+    re.compile(rf"^[ \t]*{MARK}\s*(?:\n[ \t]*)?{NUMBER}", re.I | re.M),
+)
+MONTH_WORDS = (
+    r"(?:январ[ьяе]|феврал[ьяе]|март[ае]?|апрел[ьяе]|ма[яе]|июн[ьяе]|"
+    r"июл[ьяе]|август[ае]?|сентябр[ьяе]|октябр[ьяе]|ноябр[ьяе]|декабр[ьяе])"
 )
 DATE_LABEL = re.compile(rf"\bдата\s+(?:(?:заключения|подписания)(?:\s+{DOCUMENT_GEN})?|{DOCUMENT_GEN})\s*[:–—-]?\s*", re.I)
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -154,74 +178,163 @@ def read_pdf(data):
     return pages, page_words
 
 
-
 def located(value, match, group=0, offset=0):
     start, end = match.span(group)
     return value, [(offset + start, offset + end)]
 
 
+def _normalize_two_digit_year(year):
+    if year is None:
+        return None
+    if year < 100:
+        return 2000 + year if year <= 69 else 1900 + year
+    if year < 1970:
+        return year + 100
+    return year
+
+
 def find_number(text):
-    for pattern in NUMBER_PATTERNS:
+    head = text[:2500]
+    if DOC_NO_NUMBER.search(head) and not re.search(rf"^\s*{DOCUMENT}\s*№\s*\S", head, re.I | re.M):
+        return None
+
+    best = None
+    for p_idx, pattern in enumerate(NUMBER_PATTERNS):
         for match in pattern.finditer(text):
             raw = match[1].rstrip(".")
             number = re.sub(r"[ \t]+", "", raw)
-            if not number or len(number) > 64 or number.casefold() in {"от", "дата", "г", "договора"}:
+            if not number or len(number) > 64 or number.casefold() in {"от", "дата", "г", "договора", "контракта", "соглашения"}:
                 continue
-            return number, [(match.start(1), match.start(1) + len(raw))]
+            if not re.search(r"[0-9]", number):
+                continue
+            ctx_before = text[max(0, match.start() - 40):match.start()]
+            ctx_after = text[match.end():min(len(text), match.end() + 30)]
+            if DOC_EXCLUDED_NUMBER.search(ctx_before):
+                continue
+            if re.match(r"\s*(?:г\.|года|год)\b", ctx_after, re.I) and re.fullmatch(r"\d{1,4}", number):
+                continue
+
+            score = 30 - p_idx * 5
+            if re.search(rf"\b{DOCUMENT_GEN}?\b", ctx_before, re.I):
+                score += 10
+            if match.start() < 1200:
+                score += 5
+            if "/" in number or "-" in number:
+                score += 2
+            cand = (score, -match.start(1), number, [(match.start(1), match.start(1) + len(raw))])
+            if best is None or cand[:2] > best[:2]:
+                best = cand
+    return (best[2], best[3]) if best else None
+
+
+def _collect_date_candidates(region, offset, extractor):
+    clean = re.sub(r'["«»„“”]', " ", region)
+    clean_norm = re.sub(r"(?<=\d)[/z-](?=\d)", ".", clean)
+    candidates = []
+
+    for match in ISO_DATE.finditer(region):
+        try:
+            value = date.fromisoformat(match[0]).isoformat()
+        except ValueError:
+            continue
+        candidates.append((match.start(), match.end(), value))
+
+    for match in re.finditer(r"\b(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{2,4})\b", clean_norm):
+        day, month, year = int(match[1]), int(match[2]), _normalize_two_digit_year(int(match[3]))
+        try:
+            value = date(year, month, day).isoformat()
+        except ValueError:
+            continue
+        candidates.append((match.start(), match.end(), value))
+
+    month_map = {
+        "январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6,
+        "июл": 7, "август": 8, "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12,
+    }
+    for match in re.finditer(
+        rf"(?:«?(\d{{1,2}})»?|(\d{{1,2}})-?[её]?\s*)?\s*({MONTH_WORDS})\s+(\d{{2,4}})(?:\s*г\.?|\s+года)?",
+        clean, re.I,
+    ):
+        day = int(match[1] or match[2] or 1)
+        m_prefix = match[3][:5].lower()
+        month = next((v for k, v in month_map.items() if m_prefix.startswith(k[:4])), None)
+        year = _normalize_two_digit_year(int(match[4])) if match[4] else None
+        if not (month and year):
+            continue
+        try:
+            value = date(year, month, day).isoformat()
+        except ValueError:
+            continue
+        candidates.append((match.start(), match.end(), value))
+
+    for match in extractor(clean_norm):
+        year, month, day = match.fact.year, match.fact.month, match.fact.day
+        if not (year and month and day):
+            continue
+        year = _normalize_two_digit_year(year)
+        try:
+            value = date(year, month, day).isoformat()
+        except ValueError:
+            continue
+        candidates.append((match.start, match.stop, value))
+
+    scored = []
+    for left, right, value in candidates:
+        ctx_before = clean[max(0, left - 60):left]
+        ctx_after = clean[right:min(len(clean), right + 30)]
+        score = 0
+        if re.search(rf"\b(?:дата\s+(?:заключения|подписания)|{DOCUMENT}\s+от|от)\b", ctx_before, re.I):
+            score += 25
+        if offset < 800:
+            score += 10
+        elif offset < 2500:
+            score += 5
+        if re.search(r"\b(?:паспорт\w*|выдан\w*|кем\s+выдан|доверенност\w*|устав\w*|свидетельств\w*|рождени\w*)\b", ctx_before, re.I):
+            score -= 40
+        if re.search(r"\b(?:действует\s+до|срок\s+действ\w*|окончани\w*|истека[её]т|до)\b", ctx_before, re.I):
+            score -= 25
+        if re.match(r"\s*(?:г\.|года)\s*$", ctx_after) and score == 0:
+            score += 2
+        adj_left = left - (1 if left and region[left - 1] in '"«„“' else 0)
+        scored.append((score, -(offset + adj_left), value, [(offset + adj_left, offset + right)]))
+    return scored
 
 
 def find_date(text):
     extractor = DatesExtractor(MorphVocab())
-    # Номер вида 12/03/2024 не должен конкурировать с датой подписания.
     if number := find_number(text[:2500]):
         left, right = number[1][0]
         text = text[:left] + " " * (right - left) + text[right:]
+
     heading = re.search(rf"^\s*{DOCUMENT}\b", text[:2500], re.I | re.M)
     start = heading.start() if heading else 0
+    above_start = max(0, start - 350)
     header = re.split(
-        r"\bименуем\w*|заключили\s+настоящий\s+договор",
-        text[start:start + 1200], maxsplit=1, flags=re.I,
+        r"\bименуем\w*|заключили\s+настоящий\s+(?:договор|контракт|соглашение)",
+        text[above_start:start + 1300], maxsplit=1, flags=re.I,
     )[0]
-    labeled = [(match.end(), text[match.end():match.end() + 64], True) for match in DATE_LABEL.finditer(text)]
-    if reference := re.search(rf"\b{DOCUMENT}\b[^\n]{{0,120}}?\s+от\s+", header[:250], re.I):
-        labeled.append((start + reference.end(), header[reference.end():reference.end() + 64], True))
-    for offset, region, require_start in [*labeled, (start, header, False)]:
-        # Replace punctuation in place so Natasha's offsets still point to the original text.
-        clean = re.sub(r'["«»„“”]', " ", region)
-        clean = re.sub(r"(?<=\d)[/z-](?=\d)", ".", clean)
-        candidates = []
-        for match in ISO_DATE.finditer(region):
-            try:
-                value = date.fromisoformat(match[0]).isoformat()
-            except ValueError:
-                continue
-            candidates.append((*match.span(), value))
-        for match in extractor(clean):
-            year, month, day = match.fact.year, match.fact.month, match.fact.day
-            if not (year and month and day):
-                continue
-            # Для двузначного года используем окно 1970–2069.
-            if year < 1970 and re.search(r"[.]\s*\d{2}\s*(?:г\.?)?$", clean[match.start:match.stop]):
-                year += 100
-            try:
-                value = date(year, month, day).isoformat()
-            except ValueError:
-                continue
-            candidates.append((match.start, match.stop, value))
 
-        for left, right, value in sorted(candidates):
-            prefix = region[region.rfind("\n", 0, left) + 1:left]
+    regions = [(above_start, header, False)]
+    for match in DATE_LABEL.finditer(text[:3500]):
+        regions.append((match.end(), text[match.end():match.end() + 80], True))
+    if reference := re.search(rf"\b{DOCUMENT}\b[^\n]{{0,120}}?\s+от\s+", header[:400], re.I):
+        regions.append((above_start + reference.end(), header[reference.end():reference.end() + 80], True))
+
+    all_candidates = []
+    for offset, region, require_start in regions:
+        for score, neg_pos, value, spans in _collect_date_candidates(region, offset, extractor):
             if require_start:
-                if clean[:left].strip():
+                prefix = region[:spans[0][0] - offset]
+                if prefix.strip():
                     continue
-            else:
-                if re.search(r"\b(?:до|устав\w*|доверенност\w*|выдан\w*)\b", prefix, re.I):
-                    continue
-                if re.search(r"\bот\b", prefix, re.I) and not re.search(rf"\b{DOCUMENT}\b", prefix, re.I):
-                    continue
-            if left and region[left - 1] in '"«„“':
-                left -= 1
-            return value, [(offset + left, offset + right)]
+            all_candidates.append((score, neg_pos, value, spans))
+
+    if not all_candidates:
+        return None
+    best = max(all_candidates, key=lambda item: (item[0], item[1]))
+    if best[0] <= -20:
+        return None
+    return best[2], best[3]
 
 
 @cache
@@ -265,7 +378,6 @@ def find_amount(text):
         best = located(value, match, offset=offset)
         best_score = score
     return best
-
 
 
 def find_parties(text):
